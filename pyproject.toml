@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ngps_pipeline"
+version = "0.1.0"
+description = "Operational PypeIt wrapper for Palomar NGPS"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "BSD-3-Clause" }
+authors = [{ name = "Christoffer Fremling", email = "fremling@caltech.edu" }]
+dependencies = [
+    "numpy",
+    "astropy",
+    "pypeit",
+]
+
+[tool.setuptools.packages.find]
+include = ["ngps_pipeline*"]
