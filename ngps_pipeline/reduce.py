@@ -89,6 +89,60 @@ def run_parallel(jobs: list, label: str = 'job') -> dict:
 
 
 # ---------------------------------------------------------------------
+# Pre-flight: raw header sanity
+# ---------------------------------------------------------------------
+
+
+def _autofill_missing_headers(raw_dir: Path) -> dict:
+    """Pre-flight header sanity for raw FITS frames.
+
+    Walks every ``ngps_*.fits`` in ``raw_dir``.  When a frame has
+    ``IMGTYPE in {SCI, STD, SKY}`` but its ``NAME`` keyword is
+    missing/empty, write a deterministic placeholder so pypeit's
+    ``metadata.construct_basename`` (which does ``target.replace(' ', '')``)
+    doesn't crash with ``'NoneType' object has no attribute 'replace'``.
+
+    Placeholder priority:
+      1. ``anon_J<RA><DEC>`` from TELRA/TELDEC if both parse.
+      2. ``frame_<seq>`` from the filename otherwise.
+
+    Returns ``{key: [patched_filename, ...]}`` so the caller can log
+    a single summary line.  Only NAME is patched -- other keys have
+    pypeit-side fallbacks.
+    """
+    from astropy.io import fits
+    patched: dict[str, list[str]] = {'NAME': []}
+    for p in sorted(raw_dir.glob('ngps_*.fits')):
+        try:
+            with fits.open(p, mode='update', memmap=False) as h:
+                ph = h[0].header
+                igt = str(ph.get('IMGTYPE', '') or '').strip().upper()
+                if igt not in ('SCI', 'STD', 'SKY'):
+                    continue
+                nm = ph.get('NAME')
+                if nm is not None and str(nm).strip():
+                    continue
+                m = re.match(r'ngps_\d+_(\d+)\.fits$', p.name)
+                seq = m.group(1) if m else 'unknown'
+                telra  = (str(ph.get('TELRA')  or '')).strip()
+                teldec = (str(ph.get('TELDEC') or '')).strip()
+                if telra and teldec:
+                    ra_compact  = re.sub(r'[^0-9.]', '', telra)[:6]
+                    sign = '+' if not teldec.lstrip().startswith('-') else '-'
+                    dec_compact = re.sub(r'[^0-9.]', '', teldec)[:5]
+                    placeholder = f'anon_J{ra_compact}{sign}{dec_compact}'
+                else:
+                    placeholder = f'frame_{seq}'
+                ph['NAME'] = (placeholder,
+                              'autofilled by ngps_pipeline.reduce')
+                h.flush()
+                patched['NAME'].append(f'{p.name} -> NAME={placeholder!r}')
+        except Exception as exc:
+            print(f'[autofill-headers] {p.name}: {exc}', file=sys.stderr)
+    return patched
+
+
+# ---------------------------------------------------------------------
 # Step 1+2: per-channel pypeit_setup + run_pypeit
 # ---------------------------------------------------------------------
 
@@ -340,6 +394,15 @@ def main() -> int:
 
     log_dir = work_dir / 'logs'
     log_dir.mkdir(parents=True, exist_ok=True)
+
+    # 0: header sanity -- patch missing NAME on SCI/STD/SKY frames in
+    # place so pypeit's construct_basename doesn't NoneType-crash.
+    autofill = _autofill_missing_headers(raw_dir)
+    if autofill.get('NAME'):
+        print(f'[autofill-headers] patched NAME on {len(autofill["NAME"])} '
+              f'frame(s):', flush=True)
+        for line in autofill['NAME']:
+            print(f'  - {line}', flush=True)
 
     channels = [c for c in args.channels.split(',') if c.strip()]
 
