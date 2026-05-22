@@ -147,62 +147,14 @@ def _autofill_missing_headers(raw_dir: Path) -> dict:
 # ---------------------------------------------------------------------
 
 
-def _pick_setup_letter(setup_files_dir: Path, chan: str) -> str | None:
-    """Read pypeit_setup's <chan>.sorted output and pick the Setup letter
-    whose binning is REAL (not the '0,0' sentinel produced when an arc
-    frame's per-channel image extension is missing).  Prefer the setup
-    that contains both 'standard' and 'science' frametypes; fall back to
-    the largest non-'0,0' setup."""
-    sorted_path = setup_files_dir / f'p200_ngps_{chan}.sorted'
-    if not sorted_path.exists():
-        return None
-    text = sorted_path.read_text()
-    # Split into per-setup blocks
-    setups: dict[str, dict] = {}
-    cur_letter = None
-    cur_binning = None
-    cur_lines = []
-    for line in text.splitlines():
-        m = re.match(r'^\s*Setup\s+([A-Z])\s*$', line)
-        if m:
-            if cur_letter is not None:
-                setups[cur_letter] = dict(binning=cur_binning, lines=cur_lines)
-            cur_letter = m.group(1)
-            cur_binning = None
-            cur_lines = []
-            continue
-        m = re.match(r'^\s*binning:\s*(\S+)\s*$', line)
-        if m and cur_letter:
-            cur_binning = m.group(1)
-            continue
-        if cur_letter and line.strip().startswith('ngps_'):
-            cur_lines.append(line)
-    if cur_letter is not None:
-        setups[cur_letter] = dict(binning=cur_binning, lines=cur_lines)
-    # Score: prefer setups with real binning AND containing both std + sci
-    best = None
-    best_score = -1
-    for letter, info in setups.items():
-        if not info['binning'] or info['binning'] == '0,0':
-            continue
-        body = '\n'.join(info['lines'])
-        has_std = 'standard' in body
-        has_sci = 'science' in body
-        score = (has_std + has_sci) * 1000 + len(info['lines'])
-        if score > best_score:
-            best_score = score
-            best = letter
-    return best
-
-
 def setup_channel(chan: str, raw_dir: Path, work_dir: Path,
                   log_dir: Path, force: bool = False) -> Path | None:
     """Run ``pypeit_setup -s p200_ngps_<chan>`` for one channel.
 
-    Strategy: first run WITHOUT ``-c`` so pypeit emits the full sorted
-    file with all configurations.  Pick the setup letter whose binning
-    is real (not '0,0') and that contains both std + sci.  Then re-run
-    pypeit_setup with that letter to write the per-setup .pypeit file.
+    NGPS reads BINSPEC/BINSPAT from the first image extension (binning
+    is identical across all 4 channels per exposure), so ``pypeit_setup``
+    yields a single configuration for every channel.  We call it once
+    with ``-c A`` to write that setup's .pypeit file directly.
     """
     chan_dir = work_dir / f'setup_{chan}'
     log = log_dir / f'setup_{chan}.log'
@@ -210,24 +162,8 @@ def setup_channel(chan: str, raw_dir: Path, work_dir: Path,
         import shutil
         shutil.rmtree(chan_dir)
     chan_dir.mkdir(parents=True, exist_ok=True)
-    # Phase 1: discover all setups
-    try:
-        run([pypeit_cli('pypeit_setup'),
-             '-s', f'p200_ngps_{chan}',
-             '-r', str(raw_dir),
-             '-d', str(chan_dir)],
-            log_to=log)
-    except subprocess.CalledProcessError as e:
-        print(f'[{chan}] pypeit_setup discovery failed: {e}', file=sys.stderr)
-        return None
-    letter = _pick_setup_letter(chan_dir / 'setup_files', chan)
-    if letter is None:
-        print(f'[{chan}] no usable setup (all configs binning=0,0 or empty)',
-              file=sys.stderr)
-        return None
-    # Phase 2: write the per-setup .pypeit
-    setup_subdir = chan_dir / f'p200_ngps_{chan}_{letter}'
-    pypeit_file = setup_subdir / f'p200_ngps_{chan}_{letter}.pypeit'
+    setup_subdir = chan_dir / f'p200_ngps_{chan}_A'
+    pypeit_file = setup_subdir / f'p200_ngps_{chan}_A.pypeit'
     if pypeit_file.exists() and not force:
         return pypeit_file
     try:
@@ -235,13 +171,11 @@ def setup_channel(chan: str, raw_dir: Path, work_dir: Path,
              '-s', f'p200_ngps_{chan}',
              '-r', str(raw_dir),
              '-d', str(chan_dir),
-             '-c', letter],
+             '-c', 'A'],
             log_to=log)
     except subprocess.CalledProcessError as e:
-        print(f'[{chan}] pypeit_setup -c {letter} failed: {e}',
-              file=sys.stderr)
+        print(f'[{chan}] pypeit_setup failed: {e}', file=sys.stderr)
         return None
-    print(f'[{chan}] using Setup {letter}', flush=True)
     return pypeit_file if pypeit_file.exists() else None
 
 
